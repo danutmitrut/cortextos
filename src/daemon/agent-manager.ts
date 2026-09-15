@@ -611,7 +611,9 @@ export class AgentManager {
         // Build reply context from the replied-to message.
         const replyToText = buildReplyContext(msg.reply_to_message);
 
-        const recentHistory = buildRecentHistory(this.ctxRoot, name, effectiveChatId, 6) ?? undefined;
+        // 4 entries (was 6) and the current message excluded — see
+        // buildRecentHistory and injectMessage for why the block is kept small.
+        const recentHistory = buildRecentHistory(this.ctxRoot, name, effectiveChatId, 4, msg.message_id) ?? undefined;
         const formatted = FastChecker.formatTelegramTextMessage(
           from,
           effectiveChatId,

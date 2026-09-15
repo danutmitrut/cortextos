@@ -349,7 +349,7 @@ describe('FastChecker', () => {
       expect(result).toContain('Hi');
     });
 
-    it('truncates last-sent text to 500 chars', () => {
+    it('truncates last-sent text to 200 chars', () => {
       const longText = 'x'.repeat(1000);
       const result = FastChecker.formatTelegramTextMessage(
         'alice',
@@ -360,10 +360,67 @@ describe('FastChecker', () => {
         longText,
       );
 
-      // The lastSentText.slice(0, 500) should limit it
+      // Capped at 200 (was 500) to keep the injected block small — see
+      // injectMessage for the Windows truncation this mitigates.
       const match = result.match(/\[Your last message: "([^"]*)"\]/);
       expect(match).toBeTruthy();
-      expect(match![1].length).toBe(500);
+      expect(match![1].length).toBe(200);
+    });
+
+    it('truncates reply-to context to 200 chars', () => {
+      const result = FastChecker.formatTelegramTextMessage(
+        'alice', '999', 'Hello', '/opt/cortextos', 'y'.repeat(1000),
+      );
+      const match = result.match(/\[Replying to: "([^"]*)"\]/);
+      expect(match).toBeTruthy();
+      expect(match![1].length).toBe(200);
+    });
+
+    it('puts every context block ABOVE the user body, never after it', () => {
+      const result = FastChecker.formatTelegramTextMessage(
+        'alice',
+        '999',
+        'DA, valabil',
+        '/opt/cortextos',
+        'Original message',
+        'Is the north star still retention at 40%?',
+        '[alice]: earlier\n[bot]: Is the north star still retention at 40%?',
+      );
+
+      const label = result.indexOf('[NEW MESSAGE from the user, answer this:]');
+      const body = result.indexOf('DA, valabil');
+      const lastSent = result.indexOf('[Your last message:');
+      const replyTo = result.indexOf('[Replying to:');
+      const history = result.indexOf('[Recent conversation:]');
+      const replyUsing = result.indexOf('Reply using:');
+
+      expect(label).toBeGreaterThan(-1);
+      // Every context preview precedes the label...
+      for (const idx of [lastSent, replyTo, history]) {
+        expect(idx).toBeGreaterThan(-1);
+        expect(idx).toBeLessThan(label);
+      }
+      // ...and the body is the last thing before the reply instruction, so the
+      // agent never ends the block reading its own previous message.
+      expect(body).toBeGreaterThan(label);
+      expect(replyUsing).toBeGreaterThan(body);
+    });
+
+    it('labels the body so a one-word reply is not mistaken for context', () => {
+      const result = FastChecker.formatTelegramTextMessage(
+        'alice', '999', 'da', '/opt/cortextos', undefined, 'A long question from the agent',
+      );
+      expect(result).toContain('[NEW MESSAGE from the user, answer this:]\n```\nda\n```');
+    });
+
+    it('keeps the injected block ASCII-safe in its own scaffolding', () => {
+      const result = FastChecker.formatTelegramTextMessage(
+        'alice', '999', 'hi', '/opt/cortextos',
+      );
+      // Non-ASCII may only come from user text, never from our own markers —
+      // the Windows path this travels is encoding-sensitive.
+      // eslint-disable-next-line no-control-regex
+      expect(/[^\x00-\x7f]/.test(result)).toBe(false);
     });
 
     it('includes reply context when provided', () => {

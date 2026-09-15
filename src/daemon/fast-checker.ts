@@ -251,14 +251,22 @@ Reply using: cortextos bus send-message ${safeFrom} normal '<your reply>' ${msg.
     // from prior external messages). Sanitize each so none can escape the fence
     // or forge a containment header. Unfenced context fields (reply/history) are
     // the weakest surface — they sit raw in [Replying to: "..."] / [Recent ...].
+    // Context previews are capped at 200 (was 500). Two reasons, one of each
+    // kind. Size: reply + last-sent + history could add >1000 chars to every
+    // block, and the 2026-08-31 Windows truncation showed blocks above ~1KB
+    // arriving cut (see injectMessage) — a smaller block is simply less exposed,
+    // whatever the boundary turns out to be. Attention: 500 chars of the agent's
+    // own prose next to a two-word reply ("da") buries the actual message.
+    const CONTEXT_PREVIEW_CHARS = 200;
+
     let replyCx = '';
     if (replyToText) {
-      replyCx = `[Replying to: "${sanitizeForPtyInjection(replyToText.slice(0, 500))}"]\n`;
+      replyCx = `[Replying to: "${sanitizeForPtyInjection(replyToText.slice(0, CONTEXT_PREVIEW_CHARS))}"]\n`;
     }
 
     let lastSentCtx = '';
     if (lastSentText) {
-      lastSentCtx = `[Your last message: "${sanitizeForPtyInjection(lastSentText.slice(0, 500))}"]\n`;
+      lastSentCtx = `[Your last message: "${sanitizeForPtyInjection(lastSentText.slice(0, CONTEXT_PREVIEW_CHARS))}"]\n`;
     }
 
     let historyCx = '';
@@ -276,9 +284,18 @@ Reply using: cortextos bus send-message ${safeFrom} normal '<your reply>' ${msg.
     const body = isSlashCommand
       ? sanitizeForPtyInjection(text).trim()
       : wrapFenceSafe(text);
+    // Ordering matters as much as the content. The old layout put every context
+    // block BEFORE the body and `[Your last message: "..."]` AFTER it, so the
+    // last thing an agent read before "Reply using:" was its own previous
+    // message, and the only unlabelled section was the one that actually needed
+    // answering. Field result (2026-08-31): agents answered their own prior
+    // question and reported the incoming message as "an echo of my question".
+    // Now all context sits up top, ends where the label starts, and the body is
+    // named. The label is the last thing before the body for the same reason.
     return `=== TELEGRAM from [USER: ${sanitizeForPtyInjection(from)}] (chat_id:${chatId}) ===
-${replyCx}${historyCx}${body}
-${lastSentCtx}Reply using: cortextos bus send-telegram ${chatId} '<your reply>'
+${lastSentCtx}${replyCx}${historyCx}[NEW MESSAGE from the user, answer this:]
+${body}
+Reply using: cortextos bus send-telegram ${chatId} '<your reply>'
 
 `;
   }

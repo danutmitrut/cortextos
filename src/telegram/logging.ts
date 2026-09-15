@@ -168,6 +168,7 @@ export function buildRecentHistory(
   agentName: string,
   chatId: string | number,
   limit: number = 6,
+  excludeMessageId?: number,
 ): string | null {
   const logDir = join(ctxRoot, 'logs', agentName);
   const inboundPath = join(logDir, 'inbound-messages.jsonl');
@@ -188,6 +189,11 @@ export function buildRecentHistory(
         try {
           const obj = JSON.parse(line);
           if (String(obj.chat_id) !== chatIdStr) continue;
+          // The caller records the inbound message BEFORE asking for history,
+          // so without this the message being delivered also shows up inside
+          // [Recent conversation:] — the user's own words arriving twice in one
+          // block, which reads as an echo rather than as new input.
+          if (excludeMessageId !== undefined && obj.message_id === excludeMessageId) continue;
           const text = (obj.text || '').trim();
           if (!text) continue;
           entries.push({ ts: obj.timestamp || obj.archived_at || '', speaker, text });
@@ -204,8 +210,11 @@ export function buildRecentHistory(
   entries.sort((a, b) => (a.ts < b.ts ? -1 : a.ts > b.ts ? 1 : 0));
   const recent = entries.slice(-limit);
 
+  // 120 (was 200): with `limit` entries this block was the single largest part
+  // of the injected message. Six 200-char entries alone put a block past 1200
+  // chars, which is where the 2026-08-31 Windows truncation started biting.
   const formatted = recent.map(e => {
-    const preview = e.text.length > 200 ? e.text.slice(0, 200) + '...' : e.text;
+    const preview = e.text.length > 120 ? e.text.slice(0, 120) + '...' : e.text;
     return '[' + e.speaker + ']: ' + preview;
   });
 

@@ -9,15 +9,26 @@ Messages are delivered in real time by the fast-checker daemon running alongside
 
 ## Message Format
 
+````
+=== TELEGRAM from [USER: <name>] (chat_id:<id>) ===
+[Your last message: "..."]        <- CONTEXT: your own previous reply
+[Replying to: "..."]              <- CONTEXT: the message the user replied to
+[Recent conversation:]            <- CONTEXT: recent exchanges
+[NEW MESSAGE from the user, answer this:]
 ```
-=== TELEGRAM from <name> (chat_id:<id>) ===
-<message text>
+<the user's message>
+```
 Reply using: cortextos bus send-telegram <chat_id> "<your reply>"
 
 === AGENT MESSAGE from <agent> [msg_id: <id>] ===
 <message text>
 Reply using: cortextos bus send-message <agent> normal '<your reply>' <msg_id>
 ```
+
+**Only the part under `[NEW MESSAGE from the user, answer this:]` is new input.** The bracketed blocks above it are context, present on every message by construction. `[Your last message: "..."]` is YOUR own previous reply, not something the user sent. The context blocks appear only when there is something to show.
+
+Never treat a message as an echo, a repeat, or a delivery error because you recognise your own text inside the block. Your own text is always there. Short replies such as "da", "ok", "confirm" are complete answers to your question, not incomplete messages: act on them.
+
 
 ## What To Do
 

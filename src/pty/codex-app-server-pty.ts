@@ -267,11 +267,27 @@ export class CodexAppServerPTY {
     const chatIdMatch = content.match(/^=== TELEGRAM[^\n]*\(chat_id:(-?\d+)\)/);
     const chatId = chatIdMatch?.[1] ?? null;
 
-    const beforeReply = content
-      .split('\n[Your last message:', 1)[0]
-      .split('\nReply using:', 1)[0];
+    // Two block layouts have to work here.
+    //
+    // Current (2026-08-31): every context preview sits above an explicit
+    // `[NEW MESSAGE ...]` label and the body follows it, so the body region is
+    // exactly what comes after the label. Cutting at `\n[Your last message:` —
+    // which used to sit at the END — would now discard the entire message,
+    // since that preview moved to the top.
+    //
+    // Legacy: context blocks first, body, then `[Your last message: "..."]`
+    // right before `Reply using:`. Media blocks still use this shape, so the
+    // fallback is not dead code.
+    const NEW_MSG_LABEL = '[NEW MESSAGE from the user, answer this:]\n';
+    const withoutReply = content.split('\nReply using:', 1)[0];
+    const labelIdx = withoutReply.indexOf(NEW_MSG_LABEL);
+    const beforeReply = labelIdx !== -1
+      ? withoutReply.slice(labelIdx + NEW_MSG_LABEL.length)
+      : withoutReply.split('\n[Your last message:', 1)[0];
 
-    const replyToContext = this.extractReplyToContext(beforeReply);
+    // Reply-to context lives ABOVE the label in the current layout, so it must
+    // be read from the whole pre-`Reply using:` region, not from the body.
+    const replyToContext = this.extractReplyToContext(withoutReply);
     const replyDirective = chatId
       ? `Reply via: cortextos bus send-telegram ${chatId} '<your reply>' — this is the only path that surfaces in Telegram and on the dashboard. Do not reply through the codex channel.`
       : null;

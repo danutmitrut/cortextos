@@ -8,6 +8,7 @@ import {
   recordInboundTelegram,
   cacheLastSent,
   readLastSent,
+  buildRecentHistory,
 } from '../../../src/telegram/logging';
 import { TelegramAPI } from '../../../src/telegram/api';
 import type { BusPaths, TelegramMessage } from '../../../src/types';
@@ -277,5 +278,59 @@ describe('TelegramAPI.sendPhoto', () => {
     expect(body.get('photo')).toBeInstanceOf(Blob);
     expect(body.get('caption')).toBeNull();
     expect(body.get('reply_markup')).toBeNull();
+  });
+});
+
+describe('buildRecentHistory', () => {
+  let testDir: string;
+
+  const inbound = (id: number, text: string, ts: string) =>
+    logInboundMessage(testDir, 'bot1', { message_id: id, chat_id: 777, text, timestamp: ts });
+
+  beforeEach(() => {
+    testDir = mkdtempSync(join(tmpdir(), 'cortextos-tg-hist-'));
+  });
+
+  afterEach(() => {
+    rmSync(testDir, { recursive: true, force: true });
+  });
+
+  it('excludes the message currently being delivered', () => {
+    inbound(1, 'mesaj vechi', '2026-08-31T08:00:00.000Z');
+    inbound(2, 'DA, valabil', '2026-08-31T08:39:17.973Z');
+
+    // The caller logs the inbound message BEFORE building history, so without
+    // the exclusion the user's own words land in the block twice — which is
+    // exactly what reads as an echo.
+    const withExclusion = buildRecentHistory(testDir, 'bot1', 777, 4, 2);
+    expect(withExclusion).toContain('mesaj vechi');
+    expect(withExclusion).not.toContain('DA, valabil');
+
+    const withoutExclusion = buildRecentHistory(testDir, 'bot1', 777, 4);
+    expect(withoutExclusion).toContain('DA, valabil');
+  });
+
+  it('returns null when excluding leaves nothing', () => {
+    inbound(5, 'singurul mesaj', '2026-08-31T08:00:00.000Z');
+    expect(buildRecentHistory(testDir, 'bot1', 777, 4, 5)).toBeNull();
+  });
+
+  it('caps each entry at 120 chars so the block stays small', () => {
+    inbound(1, 'a'.repeat(400), '2026-08-31T08:00:00.000Z');
+
+    const history = buildRecentHistory(testDir, 'bot1', 777, 4);
+    expect(history).toContain('a'.repeat(120) + '...');
+    expect(history).not.toContain('a'.repeat(121));
+  });
+
+  it('honours the entry limit', () => {
+    for (let i = 1; i <= 8; i += 1) {
+      inbound(i, `mesajul ${i}`, `2026-08-31T08:0${i}:00.000Z`);
+    }
+
+    const history = buildRecentHistory(testDir, 'bot1', 777, 4);
+    expect(history!.split('\n')).toHaveLength(4);
+    expect(history).toContain('mesajul 8');
+    expect(history).not.toContain('mesajul 4');
   });
 });

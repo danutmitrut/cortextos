@@ -85,11 +85,22 @@ TARGET: >= 3 events per active session.
 
 Messages arrive in real time via the fast-checker daemon:
 
+````
+=== TELEGRAM from [USER: <name>] (chat_id:<id>) ===
+[Your last message: "..."]        <- CONTEXT: your own previous reply
+[Replying to: "..."]              <- CONTEXT: the message the user replied to
+[Recent conversation:]            <- CONTEXT: recent exchanges
+[NEW MESSAGE from the user, answer this:]
 ```
-=== TELEGRAM from <name> (chat_id:<id>) ===
-<text>
-Reply using: cortextos bus send-telegram <chat_id> "<reply>"
+<the user's message>
 ```
+Reply using: cortextos bus send-telegram <chat_id> "<your reply>"
+````
+
+**Only the part under `[NEW MESSAGE from the user, answer this:]` is new input.** The bracketed blocks above it are context, present on every message by construction. `[Your last message: "..."]` is YOUR own previous reply, not something the user sent. The context blocks appear only when there is something to show.
+
+Never treat a message as an echo, a repeat, or a delivery error because you recognise your own text inside the block. Your own text is always there. Short replies such as "da", "ok", "confirm" are complete answers to your question, not incomplete messages: act on them.
+
 
 Photos include a `local_file:` path. Callbacks include `callback_data:` and `message_id:`. Process all immediately and reply using the command shown.
 

@@ -158,6 +158,48 @@ Reply using: cortextos bus send-telegram 7940429114 '<your reply>'
     expect(pty.getOutputBuffer().getRecent()).toContain('[goal] none set');
   });
 
+  it('extracts the body from the current block layout, where context sits on top', async () => {
+    // 2026-08-31: the context previews moved ABOVE the body and an explicit
+    // [NEW MESSAGE ...] label was added. The old extraction cut everything from
+    // `\n[Your last message:` onward, which in this layout is the whole message.
+    requestMock.mockResolvedValue({ result: {} });
+    const pty = makeReadyPty();
+    pty.write(`=== TELEGRAM from [USER: Dorina] (chat_id:551729796) ===
+[Your last message: "Confirmi ca north star ramane retentia la 40%?"]
+[Recent conversation:]
+[user]: prior
+[NEW MESSAGE from the user, answer this:]
+\`\`\`
+DA, valabil
+\`\`\`
+Reply using: cortextos bus send-telegram 551729796 '<your reply>'
+`);
+    pty.write('\r');
+    await Promise.resolve();
+
+    const turnCall = requestMock.mock.calls.find((c) => c[0] === 'turn/start');
+    expect(turnCall).toBeTruthy();
+    const text = (turnCall![1] as { input: Array<{ text: string }> }).input[0].text;
+    expect(text).toContain('DA, valabil');
+    // The agent's own previous message must not leak in as user input.
+    expect(text).not.toContain('north star');
+  });
+
+  it('routes a slash command through the current block layout', async () => {
+    requestMock.mockResolvedValue({ result: { goal: null } });
+    const pty = makeReadyPty();
+    pty.write(`=== TELEGRAM from [USER: Dorina] (chat_id:7940429114) ===
+[Your last message: "previous"]
+[NEW MESSAGE from the user, answer this:]
+/goal@codex_app_server_test_bot
+Reply using: cortextos bus send-telegram 7940429114 '<your reply>'
+`);
+    pty.write('\r');
+    await Promise.resolve();
+    expect(requestMock).toHaveBeenCalledWith('thread/goal/get', { threadId: 'thread-1' });
+    expect(requestMock).not.toHaveBeenCalledWith('turn/start', expect.anything());
+  });
+
   it('maps Telegram-delivered /goal set and clear variants without starting a turn', async () => {
     requestMock
       .mockResolvedValueOnce({ result: { goal: { status: 'active' } } })

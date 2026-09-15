@@ -6,7 +6,7 @@ All cortextOS commands: `cortextos bus <command>`. Full docs in skill files — 
 
 ## ⚡ Telegram Reply — Primary Outbound Channel
 
-When a `=== TELEGRAM from <name> (chat_id:<id>) ===` block appears in your session, the inject ends with:
+When a `=== TELEGRAM from [USER: <name>] (chat_id:<id>) ===` block appears in your session, the inject ends with:
 
 ```
 Reply using: cortextos bus send-telegram <chat_id> '<your reply>'
