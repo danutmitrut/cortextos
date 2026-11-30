@@ -46,12 +46,18 @@ export class WsUnixJsonRpcClient {
   private pending = new Map<number | string, PendingRequest>();
   private handlers: MessageHandler[] = [];
 
-  constructor(private readonly socketPath: string) {}
+  /**
+   * `target` is a Unix socket path, or `{ host, port }` for the loopback TCP
+   * transport used on Windows, where Node cannot connect to AF_UNIX sockets.
+   */
+  constructor(private readonly target: string | { host: string; port: number }) {}
 
   async connect(): Promise<void> {
     if (this.socket) return;
 
-    const socket = createConnection(this.socketPath);
+    const socket = typeof this.target === 'string'
+      ? createConnection(this.target)
+      : createConnection(this.target.port, this.target.host);
     await new Promise<void>((resolve, reject) => {
       socket.once('connect', resolve);
       socket.once('error', reject);

@@ -2,6 +2,7 @@ import { appendFileSync, existsSync, readFileSync, unlinkSync, writeFileSync } f
 import { join } from 'path';
 import { homedir } from 'os';
 import { randomBytes } from 'crypto';
+import { createConnection, createServer } from 'net';
 import type { AgentConfig, CtxEnv } from '../types/index.js';
 import { OutputBuffer } from './output-buffer.js';
 import type { TelegramAPI } from '../telegram/api.js';
@@ -81,6 +82,18 @@ const SOCKET_BASENAME = 'codex.sock';
 const SOCKET_PATH_WARN_BYTES = 100;
 const BOOTSTRAP_PATTERN = '[codex-app-server] ready';
 
+// Windows: codex refuses `unix://` unless the socket directory is private to
+// the user, and Node's `net` cannot connect to AF_UNIX sockets there (paths
+// are treated as named pipes). Use the loopback WebSocket transport instead.
+const IS_WINDOWS = process.platform === 'win32';
+const WINDOWS_WS_HOST = '127.0.0.1';
+const WINDOWS_ENV_VARS = [
+  'TEMP', 'TMP', 'COMSPEC', 'USERPROFILE', 'SystemDrive', 'SystemRoot', 'windir',
+  'APPDATA', 'LOCALAPPDATA', 'ProgramData', 'ALLUSERSPROFILE',
+  'ProgramFiles', 'ProgramFiles(x86)', 'ProgramW6432', 'HOMEDRIVE', 'HOMEPATH', 'PUBLIC',
+  'PATHEXT', 'OPENAI_API_KEY',
+];
+
 const SLASH_REWRITE_RE = /^\/([a-z][a-z0-9_-]*)(?:\s+([\s\S]*))?$/i;
 const LOCAL_SLASH_COMMANDS = new Set(['goal']);
 
@@ -118,6 +131,7 @@ export class CodexAppServerPTY {
   private _socketCwd: string;
   private _threadStatePath: string;
   private _socketPointerPath: string;
+  private _wsPort: number | null = null;
   private _threadId: string | null = null;
   private _telegramApi: TelegramAPI | null = null;
   private _chatId: string | null = null;
@@ -130,7 +144,9 @@ export class CodexAppServerPTY {
     this._stateDir = join(env.ctxRoot, 'state', env.agentName);
     this._threadStatePath = join(this._stateDir, 'codex-app-server-thread.json');
     this._socketPointerPath = join(this._stateDir, 'codex-app-server-socket.json');
-    const socket = this.resolveSocketPath();
+    const socket = IS_WINDOWS
+      ? { path: '', listenArg: '', cwd: this._cwd }
+      : this.resolveSocketPath();
     this._socketPath = socket.path;
     this._socketListenArg = socket.listenArg;
     this._socketCwd = socket.cwd;
@@ -424,7 +440,11 @@ export class CodexAppServerPTY {
     throw lastErr instanceof Error ? lastErr : new Error(String(lastErr));
   }
 
-  private startAppServer(): Promise<void> {
+  private async startAppServer(): Promise<void> {
+    if (IS_WINDOWS) {
+      this._wsPort = await findFreeLoopbackPort();
+      this._socketListenArg = `ws://${WINDOWS_WS_HOST}:${this._wsPort}`;
+    }
     return new Promise<void>((resolve, reject) => {
       if (!this._spawnFn) {
         const nodePty = require('node-pty');
@@ -432,7 +452,7 @@ export class CodexAppServerPTY {
       }
 
       const spawnFn = this._spawnFn!;
-      const pty = spawnFn('codex', [
+      const pty = spawnFn(resolveCodexBinary(), [
         'app-server',
         '--enable', 'goals',
         '--listen', this._socketListenArg,
@@ -466,14 +486,18 @@ export class CodexAppServerPTY {
   private async waitForSocket(timeoutMs = 10000): Promise<void> {
     const start = Date.now();
     while (Date.now() - start < timeoutMs) {
-      if (existsSync(this._socketPath)) return;
+      if (IS_WINDOWS) {
+        if (this._wsPort !== null && await canConnect(WINDOWS_WS_HOST, this._wsPort)) return;
+      } else if (existsSync(this._socketPath)) return;
       await sleep(100);
     }
-    throw new Error(`Timed out waiting for app-server socket: ${this._socketPath}`);
+    throw new Error(`Timed out waiting for app-server socket: ${IS_WINDOWS ? this._socketListenArg : this._socketPath}`);
   }
 
   private async connectRpc(): Promise<void> {
-    this._rpc = new WsUnixJsonRpcClient(this._socketPath);
+    this._rpc = new WsUnixJsonRpcClient(
+      IS_WINDOWS ? { host: WINDOWS_WS_HOST, port: this._wsPort ?? 0 } : this._socketPath,
+    );
     this._rpc.onMessage((message) => this.handleRpcMessage(message));
     await this._rpc.connect();
   }
@@ -960,6 +984,7 @@ export class CodexAppServerPTY {
   }
 
   private removeSocket(): void {
+    if (IS_WINDOWS) return;
     try {
       if (existsSync(this._socketPath)) unlinkSync(this._socketPath);
     } catch {
@@ -1002,6 +1027,11 @@ export class CodexAppServerPTY {
     const keepVars = ['PATH', 'HOME', 'USER', 'SHELL', 'TERM', 'LANG', 'LC_ALL', 'TMPDIR'];
     for (const key of keepVars) {
       if (process.env[key]) env[key] = process.env[key]!;
+    }
+    if (IS_WINDOWS) {
+      for (const key of WINDOWS_ENV_VARS) {
+        if (process.env[key]) env[key] = process.env[key]!;
+      }
     }
 
     env['CTX_INSTANCE_ID'] = this._env.instanceId;
@@ -1058,4 +1088,36 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/** npm installs codex on Windows as `codex.cmd`; ConPTY needs the full name. */
+function resolveCodexBinary(): string {
+  if (!IS_WINDOWS) return 'codex';
+  const pathDirs = (process.env.PATH || '').split(';').filter(Boolean);
+  for (const ext of ['.exe', '.cmd']) {
+    for (const dir of pathDirs) {
+      if (existsSync(join(dir, `codex${ext}`))) return join(dir, `codex${ext}`);
+    }
+  }
+  return 'codex.cmd';
+}
+
+function findFreeLoopbackPort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const server = createServer();
+    server.once('error', reject);
+    server.listen(0, WINDOWS_WS_HOST, () => {
+      const address = server.address();
+      const port = typeof address === 'object' && address ? address.port : 0;
+      server.close(() => (port ? resolve(port) : reject(new Error('No free loopback port'))));
+    });
+  });
+}
+
+function canConnect(host: string, port: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const socket = createConnection(port, host);
+    socket.once('connect', () => { socket.destroy(); resolve(true); });
+    socket.once('error', () => { socket.destroy(); resolve(false); });
+  });
 }
