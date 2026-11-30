@@ -114,3 +114,25 @@ describe('OutputBuffer redaction', () => {
     expect(written).not.toContain('[REDACTED_JWT]');
   });
 });
+
+describe('OutputBuffer.isBootstrapped with Claude Code first-run dialogs', () => {
+  it('is NOT bootstrapped while a trust dialog containing "permissions" is on screen (">" cursor)', () => {
+    const buf = new OutputBuffer();
+    buf.push(' ‼ This folder pre-approves 6 tool permissions in .claude/settings.json:\r\n > No, continue without these permissions\r\n   Yes, I trust this folder\r\n Enter to confirm · Esc to cancel');
+    expect(buf.isBootstrapped()).toBe(false);
+  });
+
+  it('is NOT bootstrapped while the dialog is on screen ("❯" cursor)', () => {
+    const buf = new OutputBuffer();
+    buf.push(' This folder pre-approves 8 tool permissions\r\n ❯ No, exit\r\n   Yes, I trust this folder\r\n Enter to confirm');
+    expect(buf.isBootstrapped()).toBe(false);
+  });
+
+  it('IS bootstrapped once the status bar renders after the dialog, even with "trust" still in the buffer and a "❯" prompt', () => {
+    const buf = new OutputBuffer();
+    buf.push(' Quick safety check: Is this a project you created or one you trust?\r\n ❯ No, exit\r\n   Yes, I trust this folder\r\n Enter to confirm');
+    buf.push('  No, exit❯ Yes, I trust this folder');
+    buf.push('❯ Try "refactor <filepath>"\r\n  ⏵⏵ bypass permissions on (shift+tab to cycle)');
+    expect(buf.isBootstrapped()).toBe(true);
+  });
+});

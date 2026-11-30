@@ -192,50 +192,49 @@ export class AgentPTY {
     });
 
     // Claude Code shows interactive prompts on first run that must be auto-accepted
-    // when running headless (no human at the PTY). There are TWO distinct screens:
-    //   1. "trust this folder?"      — default is "Yes, I trust"  -> bare Enter accepts.
-    //   2. "Bypass Permissions mode" (Claude Code 2.1.x+) — options are
-    //      "1. No, exit" (DEFAULT) and "2. Yes, I accept". A bare Enter here would
-    //      select "No, exit" and QUIT the agent (exit code 1) — the headless
-    //      crash-loop. We must move the selection DOWN then confirm: Down-arrow
-    //      (\x1b[B) + Enter.
-    // The screens render a few seconds apart, so poll briefly and handle each once.
+    // when running headless (no human at the PTY). Two kinds of screen:
+    //   1. Folder trust. Variants seen on Claude Code 2.1.332 (Windows and Mac):
+    //      - new folder:     "> No, exit" (DEFAULT) / "Yes, I trust this folder"
+    //      - parent folder already trusted, but this folder's .claude/settings.json
+    //        pre-approves tools: "> No, continue without these permissions"
+    //        (DEFAULT) / "Yes, I trust this folder". Shown at EVERY start until Yes.
+    //      - older releases: "Do you trust the files in this folder?" with
+    //        "1. Yes, proceed" as the default.
+    //   2. "Bypass Permissions mode": "1. No, exit" (DEFAULT) / "2. Yes, I accept".
+    // The default option differs per variant and per release, so a blind Enter is
+    // wrong: it picks "No" (quits the agent, or silently drops the project's
+    // permissions and leaves the agent reported as unhealthy). Instead we read the
+    // option the TUI marks as selected (">" or "❯") and only press Enter when that
+    // option starts with "Yes". Otherwise we move the selection one step towards
+    // the "Yes" option and re-check on the next tick, after the TUI re-rendered.
     // The TUI separates words with cursor-positioning escape codes, so we strip ANSI
     // and match on CO-OCCURRING, prompt-specific tokens (not stray single words) so
     // normal agent output can never trigger a stray keystroke.
-    let trustHandled = false;
-    let bypassHandled = false;
+    const confirmed = { trust: false, bypass: false };
+    const moves = { trust: 0, bypass: 0 };
     const promptPoll = setInterval(() => {
       if (!this.pty) { clearInterval(promptPoll); return; }
       // first-run observability fix: stop BEFORE evaluating any prompt branch — once the
-      // real session is up, never write a stray keystroke (Down/CR/Enter) into it.
+      // real session is up, never write a stray keystroke (arrow/CR/Enter) into it.
       if (this.outputBuffer.isBootstrapped()) { clearInterval(promptPoll); return; }
       const recent = this.outputBuffer.getRecent().replace(/\x1b\[[0-9;]*[a-zA-Z]/g, '');
       const kind = this.detectFirstRunPrompt(recent);
-      const showingBypass = kind === 'bypass';
-      const showingTrust = kind === 'trust';
-      if (showingBypass && !bypassHandled) {
-        // Bypass screen: default selection is "1. No, exit". Move DOWN to
-        // "2. Yes, I accept", then confirm. Bare Enter here would quit the agent.
-        bypassHandled = true;
-        this.pty.write('\x1b[B'); // arrow down to "Yes, I accept"
-        setTimeout(() => {
-          // Hardening: bootstrap-guard the deferred confirm so a late session
-          // bootstrap cannot swallow the CR into the live session.
-          if (this.pty && !this.outputBuffer.isBootstrapped()) this.pty.write('\r');
-          // Hardening: the only hazardous injection (Down+Enter) is now consumed —
-          // stop polling immediately so no keystroke can reach the live session,
-          // WITHOUT relying on the case-sensitive 'permissions' status-bar halt
-          // (that coupling is fragile to Claude Code TUI text changes).
-          clearInterval(promptPoll);
-        }, 350);
+      if (kind === null || confirmed[kind]) return;
+      const key = this.firstRunPromptKey(recent);
+      if (key === null) return; // options not rendered yet: wait for the next tick
+      if (key === '\r') {
+        confirmed[kind] = true;
+        this.pty.write('\r');
+        // Bypass is the last first-run screen: stop polling right after it, without
+        // relying on the "permissions" status bar (fragile to TUI text changes).
+        if (kind === 'bypass') clearInterval(promptPoll);
         return;
       }
-      if (showingTrust && !trustHandled) {
-        trustHandled = true;
-        this.pty.write('\r');     // trust screen default is "Yes, I trust"
-        return;
-      }
+      // Never cycle forever on a screen we do not understand: the backstop below
+      // then reports the agent as awaiting confirmation instead.
+      if (moves[kind] >= 3) return;
+      moves[kind]++;
+      this.pty.write(key);
     }, 1200);
     // first-run observability fix: broaden window (20s -> 45s) so a late second screen
     // still auto-accepts, and at the backstop surface a wedge instead of a false 'running'.
@@ -258,6 +257,23 @@ export class AgentPTY {
     if ((recent.includes('Bypass') || recent.includes('bypass')) && recent.includes('accept')) return 'bypass';
     if (recent.includes('trust') && (recent.includes('folder') || recent.includes('directory'))) return 'trust';
     return null;
+  }
+
+  // The key that moves a first-run prompt towards "Yes": '\r' when the selected
+  // option already starts with "Yes", an arrow towards the "Yes" option otherwise,
+  // or null when no selected option is visible yet. The selected option is the last
+  // cursor glyph (">" on ConPTY, "❯" elsewhere) followed by an option that starts
+  // with "Yes" or "No"; "last" because each re-render appends to the buffer.
+  private firstRunPromptKey(recent: string): '\r' | '\x1b[B' | '\x1b[A' | null {
+    const re = /[>❯›]\s*(?:\d+\.\s*)?(Yes|No)\b/g;
+    let last: RegExpExecArray | null = null;
+    for (let m = re.exec(recent); m !== null; m = re.exec(recent)) last = m;
+    if (!last) return null;
+    if (last[1] === 'Yes') return '\r';
+    // "No" is selected. The full-frame render lists the options in screen order,
+    // so a "Yes" option after the selected line means Yes is below it.
+    const after = recent.slice(last.index + last[0].length);
+    return /(?:^|[\s.])Yes,/.test(after) ? '\x1b[B' : '\x1b[A';
   }
 
   /**

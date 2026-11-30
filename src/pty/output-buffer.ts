@@ -13,6 +13,31 @@ async function loadStripAnsi() {
 
 const MAX_LOG_BYTES = 50 * 1024 * 1024; // 50 MB — rotate before OS file-cache pressure builds
 
+// Text that only Claude Code's first-run dialogs render (folder trust, the
+// "continue without these permissions" backstop, Bypass Permissions mode).
+// Multi-word phrases, never single words, so normal agent output does not match.
+const FIRST_RUN_DIALOG_ANCHORS = [
+  'trust this folder',
+  'trust the files in this',
+  'without these permissions',
+  'Enter to confirm',
+  'Bypass Permissions mode',
+  'Yes, I accept',
+];
+
+/**
+ * Index just past the last first-run dialog anchor in `cleaned`, or 0 if the
+ * buffer holds no first-run dialog.
+ */
+export function lastFirstRunDialogEnd(cleaned: string): number {
+  let end = 0;
+  for (const anchor of FIRST_RUN_DIALOG_ANCHORS) {
+    const i = cleaned.lastIndexOf(anchor);
+    if (i >= 0) end = Math.max(end, i + anchor.length);
+  }
+  return end;
+}
+
 /**
  * Ring buffer for PTY output. Replaces tmux capture-pane.
  * Stores raw output chunks and provides search/retrieval with ANSI stripping.
@@ -103,11 +128,15 @@ export class OutputBuffer {
     const cleaned = recent.replace(/\x1b\[[0-9;]*[a-zA-Z]/g, '');
 
     if (this.bootstrapPattern === 'permissions') {
-      // Claude Code: exclude trust-folder prompt false positives.
-      // The trust prompt shows "trust this folder" before the status bar appears.
-      if (cleaned.includes('trust') && !cleaned.includes('> ')) {
-        return false;
-      }
+      // Claude Code: the first-run dialogs themselves contain "permissions"
+      // ("pre-approves 6 tool permissions", "No, continue without these
+      // permissions"), and their text lingers in the buffer after they close.
+      // So only count a "permissions" token that was rendered AFTER the last
+      // first-run dialog: that is the real status bar ("bypass permissions on").
+      // A dialog still on screen -> not bootstrapped; a dialog that was answered
+      // and followed by the status bar -> bootstrapped, whatever the cursor
+      // glyph (">" or "❯").
+      return cleaned.slice(lastFirstRunDialogEnd(cleaned)).includes('permissions');
     }
 
     return cleaned.includes(this.bootstrapPattern);
